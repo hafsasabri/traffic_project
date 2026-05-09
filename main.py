@@ -1,5 +1,5 @@
 """
-main_pygame.py — Smart Traffic Simulation with RL
+main_pygame.py — Smart Traffic Simulation with RL (STABLE FIXED VERSION)
 """
 
 import pygame
@@ -10,19 +10,21 @@ from agent import QLearningAgent
 
 
 # ─────────────────────────────────────────────
-# INITIALISATION
+# INIT
 # ─────────────────────────────────────────────
 pygame.init()
 
-WIDTH = 800
-HEIGHT = 800
-
+WIDTH, HEIGHT = 800, 800
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
 pygame.display.set_caption("Smart Traffic Control - RL")
 
 clock = pygame.time.Clock()
+FPS = 60
 
 font = pygame.font.SysFont("Arial", 22)
+
+GREEN_DURATION = 10 * FPS
+YELLOW_DURATION = 5 * FPS
 
 
 # ─────────────────────────────────────────────
@@ -34,12 +36,13 @@ WHITE = (255, 255, 255)
 
 GREEN = (0, 220, 0)
 RED = (220, 0, 0)
+YELLOW = (255, 215, 0)
 
 BLUE = (50, 120, 255)
 
 
 # ─────────────────────────────────────────────
-# ENVIRONMENT + AGENT
+# ENV + AGENT
 # ─────────────────────────────────────────────
 env = IntersectionEnv(seed=42)
 
@@ -56,225 +59,140 @@ s_idx = env.state_to_index(state)
 
 
 # ─────────────────────────────────────────────
+# TRAFFIC LIGHT SYSTEM (SOURCE OF TRUTH)
+# ─────────────────────────────────────────────
+traffic_phase = 0   # 0 = N/S green, 1 = E/W green
+next_phase = 1
+
+light_timer = 0
+yellow_timer = 0
+yellow_active = False
+
+
+# ─────────────────────────────────────────────
 # CAR CLASS
 # ─────────────────────────────────────────────
 class Car:
 
     def __init__(self, x, y, direction):
-
         self.x = x
         self.y = y
-
         self.direction = direction
-
         self.speed = 2
-
         self.width = 20
         self.height = 20
-
         self.color = BLUE
 
-    # ─────────────────────────
-    # MOVE VEHICLE
-    # ─────────────────────────
-    def move(self, env, cars):
+    def move(self, cars):
 
-        ns_green = env.phase == 0
-        ew_green = env.phase == 1
+        # ─────────────────────────────
+        # FIXED LIGHT LOGIC
+        # ─────────────────────────────
+        ns_green = (traffic_phase == 0)
+        ew_green = (traffic_phase == 1)
 
-        # ─────────────────────────
-        # SAFE DISTANCE
-        # ─────────────────────────
+        if self.direction in ["N", "S"] and not ns_green:
+            return
+
+        if self.direction in ["E", "W"] and not ew_green:
+            return
+
+        # ─────────────────────────────
+        # SAFE DISTANCE (same direction only)
+        # ─────────────────────────────
         for other in cars:
 
-            if other == self:
+            if other == self or other.direction != self.direction:
                 continue
 
-            if other.direction != self.direction:
-                continue
+            if self.direction == "S" and other.y > self.y and other.y - self.y < 35:
+                return
 
-            # SOUTH
-            if self.direction == "S":
+            if self.direction == "N" and other.y < self.y and self.y - other.y < 35:
+                return
 
-                if other.y > self.y and other.y - self.y < 35:
-                    return
+            if self.direction == "E" and other.x > self.x and other.x - self.x < 35:
+                return
 
-            # NORTH
-            elif self.direction == "N":
+            if self.direction == "W" and other.x < self.x and self.x - other.x < 35:
+                return
 
-                if other.y < self.y and self.y - other.y < 35:
-                    return
-
-            # EAST
-            elif self.direction == "E":
-
-                if other.x > self.x and other.x - self.x < 35:
-                    return
-
-            # WEST
-            elif self.direction == "W":
-
-                if other.x < self.x and self.x - other.x < 35:
-                    return
-
-        # ─────────────────────────
-        # INTERSECTION PROTECTION
-        # ─────────────────────────
-        for other in cars:
-
-            if other == self:
-                continue
-
-            in_center_self = (
-                300 < self.x < 500 and
-                300 < self.y < 500
-            )
-
-            in_center_other = (
-                300 < other.x < 500 and
-                300 < other.y < 500
-            )
-
-            # prevent crossing collision
-            if in_center_other and not in_center_self:
-
-                if other.direction != self.direction:
-                    return
-
-        # ─────────────────────────
-        # TRAFFIC LIGHTS
-        # ─────────────────────────
-
-        # NORTH → SOUTH
+        # ─────────────────────────────
+        # MOVE
+        # ─────────────────────────────
         if self.direction == "S":
-
-            stop_line = 320
-
-            if self.y + self.height >= stop_line and not ns_green:
-                return
-
             self.y += self.speed
-
-        # SOUTH → NORTH
         elif self.direction == "N":
-
-            stop_line = 460
-
-            if self.y <= stop_line and not ns_green:
-                return
-
             self.y -= self.speed
-
-        # WEST → EAST
         elif self.direction == "E":
-
-            stop_line = 320
-
-            if self.x + self.width >= stop_line and not ew_green:
-                return
-
             self.x += self.speed
-
-        # EAST → WEST
         elif self.direction == "W":
-
-            stop_line = 460
-
-            if self.x <= stop_line and not ew_green:
-                return
-
             self.x -= self.speed
 
-    # ─────────────────────────
-    # DRAW VEHICLE
-    # ─────────────────────────
     def draw(self, screen):
-
-        pygame.draw.rect(
-            screen,
-            self.color,
-            (self.x, self.y, self.width, self.height)
-        )
+        pygame.draw.rect(screen, self.color, (self.x, self.y, self.width, self.height))
 
 
 # ─────────────────────────────────────────────
-# VEHICLES
+# CARS
 # ─────────────────────────────────────────────
 cars = []
 
 
-# ─────────────────────────────────────────────
-# SPAWN VEHICLES
-# ─────────────────────────────────────────────
 def spawn_car():
+    d = random.choice(["N", "S", "E", "W"])
 
-    direction = random.choice(["N", "S", "E", "W"])
-
-    if direction == "S":
+    if d == "S":
         cars.append(Car(390, -40, "S"))
-
-    elif direction == "N":
+    elif d == "N":
         cars.append(Car(370, HEIGHT + 40, "N"))
-
-    elif direction == "E":
+    elif d == "E":
         cars.append(Car(-40, 390, "E"))
-
-    elif direction == "W":
+    elif d == "W":
         cars.append(Car(WIDTH + 40, 370, "W"))
 
 
 # ─────────────────────────────────────────────
-# DRAW SCENE
+# DRAW
 # ─────────────────────────────────────────────
-def draw_scene(env):
+def draw_scene():
 
     screen.fill(GRAY)
 
-    # ─────────────────────────
-    # ROADS
-    # ─────────────────────────
     pygame.draw.rect(screen, BLACK, (300, 0, 200, HEIGHT))
     pygame.draw.rect(screen, BLACK, (0, 300, WIDTH, 200))
 
-    # ─────────────────────────
-    # ROAD LINES
-    # ─────────────────────────
     pygame.draw.line(screen, WHITE, (400, 0), (400, HEIGHT), 3)
     pygame.draw.line(screen, WHITE, (0, 400), (WIDTH, 400), 3)
 
-    # ─────────────────────────
-    # TRAFFIC LIGHTS
-    # ─────────────────────────
-    ns_green = env.phase == 0
-    ew_green = env.phase == 1
+    # LIGHT COLOR
+    if yellow_active:
+        if traffic_phase == 0:
+            color_ns = YELLOW
+            color_ew = RED
+        else:
+            color_ns = RED
+            color_ew = YELLOW
+    else:
+        if traffic_phase == 0:
+            color_ns = GREEN
+            color_ew = RED
+        else:
+            color_ns = RED
+            color_ew = GREEN
 
-    color_ns = GREEN if ns_green else RED
-    color_ew = GREEN if ew_green else RED
-
-    # NORTH/SOUTH LIGHTS
     pygame.draw.circle(screen, color_ns, (370, 280), 15)
     pygame.draw.circle(screen, color_ns, (430, 520), 15)
-
-    # EAST/WEST LIGHTS
     pygame.draw.circle(screen, color_ew, (520, 370), 15)
     pygame.draw.circle(screen, color_ew, (280, 430), 15)
 
-    # ─────────────────────────
-    # DRAW VEHICLES
-    # ─────────────────────────
     for car in cars:
         car.draw(screen)
 
-    # ─────────────────────────
-    # TEXT INFO
-    # ─────────────────────────
-    phase_name = "N/S GREEN" if env.phase == 0 else "E/W GREEN"
+    phase_text = "YELLOW" if yellow_active else ("N/S GREEN" if traffic_phase == 0 else "E/W GREEN")
 
-    text1 = font.render(f"Cars: {len(cars)}", True, WHITE)
-    text2 = font.render(f"Phase: {phase_name}", True, WHITE)
-
-    screen.blit(text1, (20, 20))
-    screen.blit(text2, (20, 50))
+    screen.blit(font.render(f"Cars: {len(cars)}", True, WHITE), (20, 20))
+    screen.blit(font.render(f"Phase: {phase_text}", True, WHITE), (20, 50))
 
     pygame.display.update()
 
@@ -283,72 +201,76 @@ def draw_scene(env):
 # MAIN LOOP
 # ─────────────────────────────────────────────
 running = True
-
 spawn_timer = 0
 
 while running:
 
-    clock.tick(60)
+    clock.tick(FPS)
 
-    # ─────────────────────────
-    # EVENTS
-    # ─────────────────────────
     for event in pygame.event.get():
-
         if event.type == pygame.QUIT:
             running = False
 
-    # ─────────────────────────
-    # RL UPDATE
-    # ─────────────────────────
+    # ─────────────────────────────
+    # RL UPDATE (continuous)
+    # ─────────────────────────────
     state = env._get_state()
-
     s_idx = env.state_to_index(state)
 
     action = agent.select_action(s_idx)
 
-    next_state, reward, done = env.step(action)
-
+    next_state, reward, done = env.step(traffic_phase)
     next_idx = env.state_to_index(next_state)
 
-    agent.update(s_idx, action, reward, next_idx)
+    agent.update(s_idx, traffic_phase, reward, next_idx)
 
     s_idx = next_idx
 
-    # ─────────────────────────
-    # SPAWN VEHICLES
-    # ─────────────────────────
+    # ─────────────────────────────
+    # TRAFFIC LIGHT LOGIC
+    # ─────────────────────────────
+    if yellow_active:
+
+        yellow_timer += 1
+
+        if yellow_timer >= YELLOW_DURATION:
+            yellow_active = False
+            traffic_phase = next_phase
+            yellow_timer = 0
+            light_timer = 0
+
+    else:
+
+        light_timer += 1
+
+        if light_timer >= GREEN_DURATION:
+
+            if action != traffic_phase:
+                next_phase = action
+                yellow_active = True
+                yellow_timer = 0
+
+            light_timer = 0
+
+    # ─────────────────────────────
+    # SPAWN
+    # ─────────────────────────────
     spawn_timer += 1
-
     if spawn_timer >= 40:
-
         spawn_car()
-
         spawn_timer = 0
 
-    # ─────────────────────────
-    # MOVE VEHICLES
-    # ─────────────────────────
+    # ─────────────────────────────
+    # MOVE
+    # ─────────────────────────────
     for car in cars:
-        car.move(env, cars)
+        car.move(cars)
 
-    # ─────────────────────────
-    # REMOVE OUTSIDE VEHICLES
-    # ─────────────────────────
     cars[:] = [
-
         car for car in cars
-
-        if -100 < car.x < WIDTH + 100
-        and -100 < car.y < HEIGHT + 100
+        if -100 < car.x < WIDTH + 100 and -100 < car.y < HEIGHT + 100
     ]
 
-    # ─────────────────────────
-    # DRAW EVERYTHING
-    # ─────────────────────────
-    draw_scene(env)
+    draw_scene()
 
-# ─────────────────────────────────────────────
-# QUIT
-# ─────────────────────────────────────────────
 pygame.quit()
